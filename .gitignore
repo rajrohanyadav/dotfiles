@@ -8,3 +8,9 @@
 
 # nvim plugin/runtime state lives in ~/.local, not here
 .DS_Store
+
+# local python project, not part of dotfiles
+github-mcp-server/
+
+# claude memory is personal and machine-local
+.claude/memory/
