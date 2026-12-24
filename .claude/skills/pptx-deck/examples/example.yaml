@@ -1,0 +1,162 @@
+# Example deck exercising every slide type. Build and preview:
+#   PY=$(~/.claude/skills/pptx-deck/scripts/setup.sh)
+#   $PY -I ~/.claude/skills/pptx-deck/scripts/build.py example.yaml -o /tmp/example.pptx
+#   $PY -I ~/.claude/skills/pptx-deck/scripts/preview.py /tmp/example.pptx -o /tmp/example-preview --sheet
+theme:
+  accents:            # add your own names; colours are hex or accent names
+    agent: "#059669"
+    backend: "#2563EB"
+    plugin: "#7C3AED"
+
+slides:
+  - type: title
+    kicker: Team demo
+    title: Widget health reporting
+    subtitle: Per-instance health for every integration, over the status API
+    chips: [{label: agent, color: agent}, {label: integrations, color: plugin}, {label: status API, color: backend}]
+    footer: "Platform team  ·  December 2026"
+    notes: |
+      Who I am, what we built and why it matters, in two sentences.
+      About ten minutes, then questions.
+
+  - type: bullets
+    title: Why this matters
+    notes: The problem in the user's words, then what changes for them.
+    bullets:
+      - "Today a failing integration is **silent**: the agent reports healthy"
+      - "Support asks for logs to find out which instance failed"
+      - ["one host can run 20+ integration instances", "each with its own config file"]
+      - "Now: `GET /v1/status/health` names the failing instance and its last error"
+    footer: "One endpoint, one answer: which integration instance is unhealthy, and why"
+
+  - type: bullets
+    title: Before and after
+    notes: Two columns contrast the old and the new behaviour.
+    columns:
+      - heading: Before
+        color: red
+        bullets: ["Agent health only", "Integration errors only in logs", "No per-instance view"]
+      - heading: After
+        color: green
+        bullets: ["Health per integration instance", "Last error and last run time", "Same API, new `checks` block"]
+
+  - type: section
+    kicker: Part 2
+    title: How it works
+    subtitle: Architecture, decisions and the endpoint itself
+    notes: Transition to the technical part.
+
+  - type: diagram
+    title: Architecture
+    kicker: How it works
+    notes: |
+      Walk left to right: the integrations run under the agent, the runner records each result in
+      the registry, and the status API reads the registry on request.
+    cols: 4
+    rows: 3
+    groups:
+      - {id: host, label: "Host / Kubernetes node", cells: [0, 0, 3, 3], color: grey}
+      - {id: agent, label: "acme-agent", cells: [1, 0, 2, 3], color: agent}
+    nodes:
+      - {id: cfg, label: "Integration configs", sub: "integrations.d/*.yml", at: [0, 0], color: grey, style: outline}
+      - {id: plugin, label: "Integrations", sub: "redis-check, nginx-check, disk-check", at: [0, 1], color: plugin}
+      - {id: emit, label: "Emitter", sub: "batches samples", at: [1, 0], color: agent, style: outline}
+      - {id: runner, label: "Runner", sub: "one per instance", at: [1, 1], color: agent}
+      - {id: reg, label: "Health registry", sub: "last result per instance", at: [2, 1], color: agent, style: soft}
+      - {id: api, label: "Status API", sub: ":8003/v1/status", at: [2, 2], color: agent}
+      - {id: nr, label: "Metrics backend", sub: "time series store", at: [3, 0], color: backend}
+      - {id: user, label: "curl / k8s probe", at: [3, 2], color: ink, shape: pill, h: 0.9}
+    edges:
+      - {from: cfg, to: plugin, label: "config"}
+      - {from: runner, to: plugin, label: "exec"}
+      - {from: plugin, to: runner, label: "stdout"}
+      - {from: runner, to: emit}
+      - {from: emit, to: nr, color: backend, label: "HTTPS"}
+      - {from: runner, to: reg, label: "record"}
+      - {from: reg, to: api, label: "read"}
+      - {from: user, to: api, label: "GET"}
+    legend: [{label: agent, color: agent}, {label: integration, color: plugin}, {label: backend, color: backend}]
+    caption: "Health is read-only: the API never triggers a run"
+
+  - type: decisions
+    title: Major design decisions
+    kicker: From the design doc
+    notes: The three decisions reviewers asked about most, with what we gave up.
+    items:
+      - decision: Extend the existing status API
+        why: Probes and support already call it; no new port to open
+        rejected: A new /health server
+        tradeoff: Response grows with the number of instances
+      - decision: Keep the last result in memory
+        why: Cheap, no disk I/O, resets on restart like the rest of the status API
+        tradeoff: History is lost on restart
+      - decision: Unhealthy integration makes the overall status unhealthy
+        why: One field for probes to check
+        tradeoff: A flaky integration can fail a readiness probe; opt-out flag provided
+
+  - type: code
+    title: The health endpoint
+    kicker: Live demo
+    notes: Show the JSON; nginx-check is down because I stopped nginx before the demo.
+    header: "$ curl -s localhost:8003/v1/status/health"
+    include_file: health.json
+    highlight_match: ['"healthy": false', "connection refused"]
+    caption_title: What to look at
+    caption:
+      - "Top-level `healthy` is false because one instance failed"
+      - "`nginx-check` names the instance and its last error"
+      - "Healthy instances show their last run time"
+
+  - type: code
+    title: Reproduce it
+    notes: The commands I ran to set up the demo cluster.
+    lang: shell
+    code: |
+      $ kind create cluster --name demo
+      $ helm install acme-agent acme/acme-agent -f values.yaml
+      # wait for the agent pod
+      $ kubectl port-forward ds/acme-agent 8003:8003
+      $ curl -s localhost:8003/v1/status/health | jq .healthy
+      false
+
+  - type: table
+    title: Test matrix
+    notes: What we tested, and where.
+    columns: [Integration, Protocol, Kind cluster, Result]
+    widths: [2, 1.2, 1.5, 3]
+    rows:
+      - [redis-check, v4, "yes", "healthy, last run reported"]
+      - [nginx-check, v4, "yes", "[unhealthy]{red}: connection refused, as expected"]
+      - [disk-check, v4, "yes", "healthy, per-instance entries for each config"]
+      - [mysql-check, v3 (legacy), "no", "not covered: legacy protocol reports agent health only"]
+
+  - type: stats
+    title: By the numbers
+    notes: Keep this short.
+    items:
+      - {value: "3", label: "integrations on the demo cluster"}
+      - {value: "<1 ms", label: "added to a status API call", color: green}
+      - {value: "0", label: "new ports or config files", color: purple}
+
+  - type: cards
+    title: Known limitations
+    notes: Be upfront about what it doesn't do yet.
+    items:
+      - {title: "Legacy v3 integrations", body: "Report agent health only; no per-instance entry", color: amber}
+      - {title: "No history", body: "Last result only; restart clears it", color: amber}
+
+  - type: image
+    title: In the cluster
+    notes: Screenshot of the agent pod logs during the demo.
+    path: sample.png
+    caption: "Agent pod log, kind cluster 'demo'"
+    facts:
+      - {value: "3/3", label: "integrations scheduled"}
+      - {value: "1", label: "unhealthy, on purpose"}
+
+  - type: closing
+    title: Questions?
+    notes: Point to the design doc and the PR.
+    bullets:
+      - "Design doc: [Integration health reporting](https://example.com/design-doc)"
+      - "PR: `feat(health): per-instance integration health`"
